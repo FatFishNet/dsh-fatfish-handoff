@@ -38,7 +38,7 @@
 dsh plugin --profile <profile> add dsh-fatfish-handoff
 
 # 从 GitHub 仓库安装（插件在仓库子目录 dsh-fatfish-handoff/）
-dsh plugin --profile <profile> add github:FatFishNet/dsh-fatfish-handoff#path:/dsh-fatfish-handoff
+dsh plugin --profile <profile> add "git+https://github.com/FatFishNet/dsh-fatfish-handoff.git#path:/dsh-fatfish-handoff"
 
 # 从本地目录安装（clone 后指向包目录）
 dsh plugin --profile <profile> add "file:<clone 路径>/dsh-fatfish-handoff"
