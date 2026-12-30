@@ -194,7 +194,7 @@ dsh plugin --profile <profile> remove dsh-fatfish-handoff
 - 仅宿主侧插件，没有面板 / GUI / 侧边栏入口。
 - 后台自检依赖 `subagents` 服务；没有时可设 `backgroundProbe: false` 退回对话内自检。
 - 只记录原生 write/edit 写入；shell、补丁或编辑工具的写入插件观察不到。
-- 仓库无正式测试套件；只做过 Windows 实测，macOS / POSIX 未真机验证。
+- 仓库暂无正式测试套件；只做过 Windows 实测，macOS / POSIX 未真机验证。
 - 不依赖 git；「git 是否 push」这类外部状态需人工确认。
 - 交接单写作与语义审稿依赖模型遵循提示词；作用域待核验或有撤回记录时会跳过审稿。
 - 旧 `/guard` 命令与 `pin`/`unpin` 子命令不再识别。
