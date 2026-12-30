@@ -1,0 +1,29 @@
+# dsh-fatfish-handoff: after each compaction, run the three behavioral tests
+# and recover the task reference; /handoff writes and checks a handoff.
+- insert:
+    - id: dsh-fatfish-handoff
+      name: 'dsh-fatfish-handoff'
+      config:
+        enabled: true
+        # true: only start self-checks on explicit /handoff check (disables all
+        # automatic model triggers).
+        manualChecksOnly: false
+        # Native compaction trigger (not a global off switch).
+        autoProbe: true
+        # true: run the self-check in a fork child and return only the verdict.
+        backgroundProbe: true
+        # subagent backend for the background review ('fork' inherits completed
+        # turns; 'spawn' starts fresh and is not a memory test).
+        probeProvider: 'fork'
+        probeTimeoutMs: 120000
+        probeDelayMs: 1200
+        cooldownMs: 600000
+        # Structural triggers: when to test, never how to grade.
+        pressureProbe: true
+        pressureThreshold: 0.7
+        stepProbeInterval: 0
+        rootsOnly: true
+        # post-compaction task reference budget in bytes
+        recoveryMaxBytes: 1600
+        # handoff briefs land under <session cwd>/.dsh-handoff
+        handoffDir: '.dsh-handoff'

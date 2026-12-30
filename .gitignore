@@ -1,0 +1,10 @@
+# Local-only material, not part of the open-source repository.
+/temp/
+/.dsh-handoff/
+/.dsh/
+/.dsh-fatfishdream-memory/
+/AGENTS.md
+/pnpm-lock.yaml
+
+node_modules/
+.vs/
