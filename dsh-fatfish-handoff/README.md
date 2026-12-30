@@ -37,6 +37,9 @@
 # 从 npm 安装
 dsh plugin --profile <profile> add dsh-fatfish-handoff
 
+# 普通 npm 项目里安装该包（不是 DSH profile 的装法）
+npm i dsh-fatfish-handoff
+
 # 从 GitHub 仓库安装（插件在仓库子目录 dsh-fatfish-handoff/）
 dsh plugin --profile <profile> add "git+https://github.com/FatFishNet/dsh-fatfish-handoff.git#path:/dsh-fatfish-handoff"
 
