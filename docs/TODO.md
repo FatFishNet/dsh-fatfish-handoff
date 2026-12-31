@@ -37,6 +37,4 @@
 
 ## 流程与发布
 
-- [ ] **1.0.1 的 git 收尾**：npm 已发布 `dsh-fatfish-handoff@1.0.1`（2027-01-01，npm 包 15 个文件与源码哈希一致）；待维护者执行 git 提交、打 `v1.0.1` tag 并在 GitHub 补 Release。注意：A2 将 `STATE_VERSION` 从 19 升至 20（移除 `pins`/`userVerdict`/`dockEpoch`），升级后旧投影 checkpoint 会因 `stateVersion` 不匹配失效并从会话事件日志重放，发布说明中需写明。
-
 > 测试体系已于 2026-12-31 落地：`node test/run-all.mjs`（语法/单元/集成/守卫/变异锚点 dry-run）与 `node test/meta-mutation-test.mjs`（全量变异）；详见 [`TESTING.md`](TESTING.md)。真实宿主/模型行为仍需按该文件 §9 人工核对；CI 暂不配置（用户确认仅本地命令）。

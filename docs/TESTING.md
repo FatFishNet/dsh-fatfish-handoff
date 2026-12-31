@@ -6,7 +6,7 @@
 
 - **正式测试在仓库根 `test/`**（在 `dsh-fatfish-handoff/` npm 包之外，不随包分发、不改 `package.json`）。
 - **不需要 DSH 在运行、不联网、不调用模型、不引入第三方依赖**；只使用 Node 内置模块、ESM。
-- 当前**没有 CI**（仅本地命令）；`1.0.1` 已于 2027-01-01 发布到 npm（`dsh-fatfish-handoff@1.0.1`）；git 提交、`v1.0.1` tag 与 GitHub Release 待维护者补。
+- 当前**没有 CI**（仅本地命令）；`1.0.1` 已于 2027-01-01 发布（GitHub Release `v1.0.1` 与 npm `dsh-fatfish-handoff@1.0.1`）。
 - 脚本清单的唯一真相是 `test/run-all.mjs` 的 `SCRIPTS` 数组；本文不再手抄完整清单，避免清单过期。
 - 若 `node` 不在 PATH，可用 DSH 自带的 Node 运行时（在 DSH 安装目录 `resources/runtime/` 下找 `dependencies/node/bin/node.exe`，路径以当时环境为准），下面命令里的 `node` 换成该可执行文件即可。注意 `DSH_NODE_EXECUTABLE` 环境变量可能指向 DSH 应用本身的 exe（GUI 子系统，调用立即返回、拿不到退出码），不能当 Node 用。
 

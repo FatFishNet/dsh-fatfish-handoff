@@ -284,4 +284,4 @@ temp/                        # 本地临时材料、审查记录、备份（.git
 - **测试通过 ≠ 有守卫。** `node test/run-all.mjs` 全绿只说明「跑过这些断言」；每条防线是否真的会被测试抓住，仍要用变异测试/红→绿对照证明（见 [`TESTING.md`](TESTING.md) §6）。
 - **数字会过期。** 行号、文件数、条数、大小都要标日期或「以当前文件为准」；改代码后重算，不要信文档里写的旧数字。
 - **状态别提前升级。** 没有脚本守着就写「未自动化」，不要写 `automated`；`automated` 必须保留正文并写明由谁守。
-- **发布状态以事实为准。** GitHub Release、npm 与 `package.json` 对照核实：`1.0.1` 已于 2027-01-01 发布到 npm；git 提交、`v1.0.1` tag 与 GitHub Release 待补。不要把本地未提交工作树说成已发布。
+- **发布状态以事实为准。** GitHub Release、npm 与 `package.json` 对照核实：`1.0.1` 已于 2027-01-01 发布（GitHub Release `v1.0.1` 与 npm `dsh-fatfish-handoff@1.0.1`）。不要把本地未提交工作树说成已发布。

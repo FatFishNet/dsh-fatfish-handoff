@@ -5,11 +5,11 @@
 > - 按版本记录。**已发布的段落不再改写**——历史记录保留当时的现场，不追平后续变化。
 > - 行号不是准绳。历史条目里的行号是当时的快照；定位当前代码请**按符号名搜索**。
 > - 版本号与发布日期由维护者决定。`package.json` 的版本号对应最近一次发布；工作树中尚未发布的改动记在「未发布」。
-> - 已发布版本：`1.0.0`（2026-12-31，GitHub Release `v1.0.0` 与 npm `dsh-fatfish-handoff@1.0.0`，tag 指向 commit `43a7f6d7`）；`1.0.1` 已于 2027-01-01 发布到 npm（`dsh-fatfish-handoff@1.0.1`，[npm 页面](https://www.npmjs.com/package/dsh-fatfish-handoff/v/1.0.1)），git 提交、`v1.0.1` tag 与 GitHub Release 待维护者补。
+> - 已发布版本：`1.0.0`（2026-12-31，GitHub Release `v1.0.0` 与 npm `dsh-fatfish-handoff@1.0.0`，tag 指向 commit `43a7f6d7`）；`1.0.1`（2027-01-01，GitHub Release [`v1.0.1`](https://github.com/FatFishNet/dsh-fatfish-handoff/releases/tag/v1.0.1) 与 npm `dsh-fatfish-handoff@1.0.1`，tag 指向 commit `8701519a6382402b484a9ba10ca6afe901a9cbab`）。
 
 ## 1.0.1（2027-01-01 发布）
 
-> 本段对应 `package.json` 版本 `1.0.1`，已于 2027-01-01 发布到 npm（`dsh-fatfish-handoff@1.0.1`，[npm 页面](https://www.npmjs.com/package/dsh-fatfish-handoff/v/1.0.1)）；git 提交、`v1.0.1` tag 与 GitHub Release 待维护者补。本版本包含投影状态 schema 变更（A2）：`STATE_VERSION` 从 19 升至 20，移除恒空字段 `pins`/`userVerdict`/`dockEpoch`；无手工数据迁移要求，宿主会因 `stateVersion` 变化使旧投影 checkpoint 失效并从会话事件日志重新折叠（历史固定约束不随重放恢复，与 pin 子命令移除一致）。
+> 本段对应 `package.json` 版本 `1.0.1`：GitHub Release [`v1.0.1`](https://github.com/FatFishNet/dsh-fatfish-handoff/releases/tag/v1.0.1)（tag 指向 commit `8701519a6382402b484a9ba10ca6afe901a9cbab`）与 npm `dsh-fatfish-handoff@1.0.1`（[npm 页面](https://www.npmjs.com/package/dsh-fatfish-handoff/v/1.0.1)），2027-01-01 发布。本版本包含投影状态 schema 变更（A2）：`STATE_VERSION` 从 19 升至 20，移除恒空字段 `pins`/`userVerdict`/`dockEpoch`；无手工数据迁移要求，宿主会因 `stateVersion` 变化使旧投影 checkpoint 失效并从会话事件日志重新折叠（历史固定约束不随重放恢复，与 pin 子命令移除一致）。
 
 > 相对 1.0.0 的行为变化：旧 `/guard` 命令事件不再参与状态折叠；`pin`/`unpin` 等子命令已移除，历史会话中的固定约束不随重放保留；`parseCompleteReport` 不再接受裸 JSON；用户可见回执中的「所有者/机主」改为「主会话/显式命令」。
 
@@ -121,7 +121,7 @@
 - **未验证**：H1 自动修复 `repaired` 路径未在真实会话触发（仅假 ctx 冒烟），edit 审批/策略/fs 版本参与的深层自动修复也未在真实会话跑到；压缩触发相关路径（压缩后自动自检、压缩后恢复参考、外部压缩骤降检测）未在真实环境触发；H4 失败重试、H5 注册拒绝告警、H6 非法布尔配置告警、H9 兜底继承计数仅在假 ctx 冒烟中验证；H10、H11、H13 为单元级验证（H13 仓内无调用方）；H8 裸 JSON 拒绝只有单元级验证；旧会话在新投影键 `fatfishHandoff` 下的重折叠未逐个核验。
 - **已知限制**：仅宿主侧插件，没有面板 / GUI / 侧边栏入口；后台自检依赖 `subagents` 服务，没有时可设 `backgroundProbe: false` 退回对话内自检；只记录原生 write/edit 写入，shell、补丁或编辑工具的写入需要模型在交接单里凭上下文补录；不执行 git 命令（作用域判定读取 `.git` 元数据），「git 是否 push」等外部状态需人工确认；交接单写作与语义审稿依赖模型遵循提示词，有撤回记录时会跳过审稿；自动自检会调用模型，可能产生费用。
 - **测试与平台**：正式测试位于仓库根 `test/`（`node test/run-all.mjs`，本地命令、无 CI），覆盖纯逻辑与假 ctx 场景；真实宿主/模型行为仍需按 `docs/TESTING.md` 人工核对。本地临时冒烟脚本与审查记录不进 npm 包。只做过 Windows 实测，macOS / POSIX 未真机验证。
-- **发布状态**：`package.json` 版本 `1.0.1`，npm 已发布 `dsh-fatfish-handoff@1.0.1`（2027-01-01）；git 提交、`v1.0.1` tag 与 GitHub Release 待维护者处理。
+- **发布状态**：`package.json` 版本 `1.0.1`，GitHub Release [`v1.0.1`](https://github.com/FatFishNet/dsh-fatfish-handoff/releases/tag/v1.0.1)（tag 指向 commit `8701519a6382402b484a9ba10ca6afe901a9cbab`）与 npm `dsh-fatfish-handoff@1.0.1` 均已发布（2027-01-01）。
 
 ## 1.0.0（2026-12-31 发布）
 

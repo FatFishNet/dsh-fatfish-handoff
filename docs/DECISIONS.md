@@ -147,7 +147,7 @@
 - H10 反斜杠路径、H11 冒号值、H13 progress 文本搜索为单元级验证；H13 在仓内没有调用方。H8 裸 JSON 拒绝只有单元级验证。
 - 旧会话在新投影键 `fatfishHandoff` 下的重折叠未逐个核验。
 - 审查修复收尾时仓库没有正式测试套件（当日稍后建立 `test/`，见下文「测试体系建立」）；只做过 Windows 实测，macOS / POSIX 未真机验证。
-- `v1.0.0` 已发布（GitHub Release 与 npm，2026-12-31）；本轮（六批修复与文档体系）改动尚未做 git 提交与 npm 发版。
+- `v1.0.0` 已发布（GitHub Release 与 npm，2026-12-31）；当时本轮（六批修复与文档体系）改动尚未做 git 提交与 npm 发版（后随 1.0.1 发布，见下文）。
 
 ---
 
@@ -212,6 +212,6 @@
 
 - **维护者指令**：把版本号改为 `1.0.1` 并准备走发版流程。
 - **已做**：`dsh-fatfish-handoff/package.json` 的 `version` 由 `1.0.0` 改为 `1.0.1`；两份 README 版本横幅与「1.0.1 更新内容」摘要、`CHANGELOG.md`（`## 1.0.1（待发布）` 与「1.0.1 更新摘要」，保留 1.0.0 已发布记录）、`docs/TODO.md`、`docs/TESTING.md`、`docs/维护手册.md`、`docs/项目地图.md`、`docs/审查判据.md`、`docs/踩坑清单.md`、`docs/项目文档与Agent指令整理规范.md` 的版本/发布状态表述同步；README 中「作用域待核验时跳过审稿」的旧表述一并改为仅撤回记录时跳过。
-- **未做（仍由维护者执行）**：git 提交、`v1.0.1` tag 与 GitHub Release。`STATE_VERSION` 仍为 20（A2 的 schema 变更需在发布说明中写明旧投影 checkpoint 会自动重建）。
-- **npm 发布与核验（2027-01-01）**：维护者发布 `dsh-fatfish-handoff@1.0.1` 后，registry 核对 `latest=1.0.1`、`files=15`、tarball shasum `f4ca2134db0a73505489c79afed793cac3187089`；用 WorkBuddy 自带 npm `pack` 下载的包解包后，15 个文件与本地源码 SHA-256 全部一致、无缺失或多余文件，包内 README 含「1.0.1 更新内容」。GitHub Release 与 `v1.0.1` tag 未验证（尚未创建）；CHANGELOG、TODO 与各文档的发布状态已同步为已发布 npm。
+- **npm 发布与核验（2027-01-01）**：维护者发布 `dsh-fatfish-handoff@1.0.1` 后，registry 核对 `latest=1.0.1`、`files=15`、tarball shasum `f4ca2134db0a73505489c79afed793cac3187089`；用 WorkBuddy 自带 npm `pack` 下载的包解包后，15 个文件与本地源码 SHA-256 全部一致、无缺失或多余文件，包内 README 含「1.0.1 更新内容」。
+- **git 与 GitHub Release 补齐（2027-01-01）**：维护者提交 commit `8701519a6382402b484a9ba10ca6afe901a9cbab`（v1.0.1 更新摘要）并推送到 `origin/master`，打 `v1.0.1` tag；GitHub Release `v1.0.1` 页面可访问，正文含 1.0.1 更新摘要与 `STATE_VERSION` 19→20 说明。`STATE_VERSION` 仍为 20；CHANGELOG、TODO 与各文档发布状态已同步为已发布。
 - **备份与验证**：改前备份在本地 `temp/backup-pre-release-101-20270101/`；`node test/run-all.mjs` 20/20 PASS、`node test/meta-mutation-test.mjs` 14/14 KILLED。
