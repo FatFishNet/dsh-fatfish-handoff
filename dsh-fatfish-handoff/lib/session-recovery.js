@@ -1,6 +1,6 @@
 import { naturalRows } from './natural-facts.js'
-import { PROBE_SOURCE, REPORT_FIELD, RECOVERY_SOURCE, currentReview, matchesAuditCompaction, parseReport, textOfContent } from './core.js'
-import { ownEvents, ownerProgressText, privateOrAuthority } from './session-card.js'
+import { PROBE_SOURCE, REPORT_FIELD, RECOVERY_SOURCE, parseReport, textOfContent } from './core.js'
+import { ownEvents, privateOrAuthority } from './session-card.js'
 
 export function latestCompaction(session) {
   const completed = new Set()
@@ -110,30 +110,6 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
   return lines.join('\n')
 }
 
-// Bind action evidence to the *same exact* scoped item, as of this step.
-export function availableRules(session, card, compaction, rules) {
-  if (compaction === null || !rules.length) return new Set()
-  const ids = new Set(rules.map(r => r.id))
-  const tracked = trackedItems(card).filter(r => ids.has(r.id) && r.seq < compaction.seq)
-  const { gaps } = scopeGaps(session, card, compaction)
-  const missing = new Set(gaps.map(r => r.id))
-  const known = new Set(tracked.filter(r => !missing.has(r.id)).map(r => r.id))
-  const start = Math.max(compaction.seq + 1, session.inheritedEventCount ?? 0)
-  // Bounded work; no retained window is not evidence of absence.
-  for (let seq = Math.max(start, session.seq - 64); seq < session.seq; seq++) {
-    const e = session.eventAt?.(seq), source = e?.data?.source
-    if (e?.seq !== seq || e.type !== 'user/message' || e.data.role !== 'user' || source?.kind !== RECOVERY_SOURCE ||
-        source.principal !== undefined || source.compactionId !== compaction.id) continue
-    const text = textOfContent(e.data.content)
-    if (Buffer.byteLength(text) > 12000) continue
-    const lines = text.split('\n')
-    for (const r of tracked) {
-      if (lines.some(line => line.startsWith('[' + r.id + '] ') && line.endsWith(' ' + JSON.stringify(r.text)))) known.add(r.id)
-    }
-  }
-  return known
-}
-
 function receipts(session, compaction) {
   for (const event of ownEvents(session)) {
     const source = event.data?.source
@@ -150,105 +126,4 @@ function receipts(session, compaction) {
 export function recoveryText(session, card, compaction, limit) {
   if (receipts(session, compaction) !== null) return null
   return recoveryMessage(scopeGaps(session, card, compaction), limit)
-}
-
-export function recoveryStatus(session, card, compaction, ready, limit) {
-  if (compaction === null) return '尚无可核验的本机会话压缩。'
-  if (card === null) return '任务或 Git 作用域待核验，有待手动查阅项。'
-  const committed = receipts(session, compaction)
-  if (committed !== null) return '已入会话 · ' + committed
-  if (!ready) return '等待首次自检结算。'
-  const text = recoveryMessage(scopeGaps(session, card, compaction), limit)
-  return text === null ? '无待恢复项。' : '待送 · ' + text.split('\n').at(-1)
-}
-
-// An exact summary line and shadowed source are evidence of retention, not recall.
-export function firstReportAndRecovery(session, compaction, card, first, firstAudit, project) {
-  const grid = compaction.summary?.data, known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
-  const retainedText = retainedLines(grid)
-  const ids = new Set(known ? grid.shadowedSeqs : [])
-  const verified = known ? trackedItems(card).filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
-  const firstFiles = firstAudit && firstAudit.compactionId === compaction.id && firstAudit.compactionSeq === compaction.seq &&
-    firstAudit.seq > compaction.seq && compaction.seq >= first && (firstAudit.project === null || firstAudit.project === project)
-    ? firstAudit.files : null
-  let delivered = false
-  const start = Math.max(first,compaction.seq + 1,session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0))
-  for (let seq=start; Number.isSafeInteger(seq) && seq < session.seq && typeof session.eventAt === 'function'; seq++) {
-    const e=session.eventAt(seq), src=e?.data?.source
-    if (e?.seq === seq && e.type === 'user/message' && src?.kind === RECOVERY_SOURCE &&
-        src.principal === undefined && src.compactionId === compaction.id) { delivered=true; break }
-  }
-  return {retained:verified, delivered, firstFiles}
-}
-
-function repeatedConflict(session, card, state) {
-  const compaction = state.lastCompaction
-  const corrections = card.items.filter((item) => item.supersedes !== undefined)
-  if (corrections.length === 0) return []
-  const counts = new Map()
-  const messageIds = new Set()
-  for (const event of ownEvents(session)) {
-    const source = event.data?.source
-    if (source == null || event.seq <= (state.reviewSeq ?? -1) || !currentReview(state, source) ||
-        (compaction !== null && event.seq <= compaction.seq) || !matchesAuditCompaction(source, compaction)) continue
-    const report = noticeReport(event)
-    const id = event.data?.id
-    if (report === null || typeof id !== 'string' || messageIds.has(id)) continue
-    messageIds.add(id)
-    for (const item of corrections) {
-      if (event.seq <= item.seq) continue
-      const fields = item.kind === 'ban' ? report.constraints.filter((entry) => entry.certain).map((entry) => entry.text) : [report.objective]
-      if (!fields.includes(item.supersedes.text) || fields.includes(item.text)) counts.delete(item.id)
-      else counts.set(item.id, (counts.get(item.id) ?? 0) + 1)
-    }
-  }
-  return corrections.filter((item) => (counts.get(item.id) ?? 0) >= 2)
-}
-
-export function renderPanel(session, state, card, recoveryStatus, reads, task, compression, suspended = []) {
-  const rows = ['上下文哨兵 · 当前会话', `自检 ${state.probe.status} · 压缩 ${state.compactions} · 恢复 ${recoveryStatus}`]
-  if (suspended.length > 0) {
-    const [source, ...history] = suspended
-    rows.push(source, '核对后请另发一条消息，写明「目标：…」及仍适用的约束和格式。单发「继续」无法恢复任务。', ...history)
-  } else if (card === null) {
-    rows.push('当前任务或 Git 作用域待核验。请明确「目标：…」，或在原会话历史中查阅材料。')
-  }
-  for (const item of card?.withdrawn ?? []) {
-    rows.push('- 已撤回 [' + item.id + '] · 仅限当前任务。原话编号 ' + item.source.id + '。不授予写入权限。')
-  }
-  for (const item of card?.items ?? []) {
-    if (item.id.startsWith('n')) continue
-    const label = item.kind === 'ban' ? '约束' : item.kind === 'correction' ? '纠正后的目标' : '目标'
-    const before = item.supersedes === undefined ? '' : `（替代 [${item.supersedes.id}]）`
-    rows.push(`- ${label} [${item.id}] ${Array.from(item.text).slice(0, 200).join('')}${before}`)
-  }
-  const labels = { goal:'目标', constraint:'限制', decision:'决定', acceptance:'验收条件', pending:'未决事项' }
-  for (const f of card?.facts ?? []) {
-    const state = f.status === 'stated' ? '原话' : f.status === 'withdrawn' ? '已撤回' : '待核对'
-    rows.push(`- ${labels[f.kind]}（${state}，不授予权限）[${f.id}] ${f.text} · 来源 ${f.source.id}${f.version ? ' · v'+f.version : ''}`)
-  }
-  for (const progress of ownerProgressText(card)) rows.push('- ' + progress)
-  for (const missing of card?.requirements ?? []) rows.push(`- 步骤 ${missing.step} 待核验 · ${missing.text} [${missing.id}]`)
-  if (card?.requirements.length > 0) rows.push('缺口只影响列出的步骤。其他步骤仍按当前授权和约束处理。')
-  const assessment = state.report?.assessment
-  if (assessment && state.report.forCompactionSeq === (state.lastCompaction?.seq ?? null)) {
-    rows.push('最近会话自检 ' + assessment.level.toUpperCase() + ' · ' +
-      (assessment.reasons[0] ?? '仅供核对，不新增操作权限'))
-  }
-  const counts = assessment?.counts
-  if (counts !== undefined) rows.push(`会话文件回执 · 写入 ${counts.actualFiles} · 报告 ${counts.reportedFiles} · 漏报 ${counts.missing}；仅表示报告覆盖。`)
-  if (reads) {
-    const c = reads.counts
-    rows.push(`本任务工具正文回执：单次读全 ${c.full} · 同版分段读全 ${c.cumulative} · 片段 ${c.partial} · 待核验 ${c.unknown} · 跨版本 ${c.crossVersion}。文件列名不计入正文。仅表示宿主返回了内容，不证明模型独立记得。`)
-    if (reads.overflow) rows.push(`仅统计最近 256 个事件，较早 ${reads.overflow} 个不计入。`)
-  } else rows.push('本任务暂无可核验的在线工具正文回执；不得按清单反推正文缺失。')
-  if (card && task) {
-    if (compression && task.first < compression.seq) {
-      const observed = firstReportAndRecovery(session, compression, card, task.first, state.firstAudit, task.project)
-      rows.push(`压缩摘要逐条可核：${observed.retained ?? '未知'}；后来送达恢复：${observed.delivered ? '有回执' : '无可核回执'}；首次自报文件：${observed.firstFiles ?? '未知'}。三个来源分列，不据此推断丢失数量。`)
-    }
-  }
-  const conflicts = card === null ? [] : repeatedConflict(session, card, state)
-  if (conflicts.length > 0) rows.push(`纠正后连续两份自检回执仍重述旧内容：${conflicts.map((item) => `[${item.id}]`).join('、')}。建议由用户判断是否交接。`)
-  return rows.join('\n')
 }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-fatfish-handoff",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "DeepSeek Harness 上下文交接插件是一个上下文管理工具：在 AI 会话被压缩后自动执行三项行为自检、恢复丢失的参考，并通过 /handoff 命令生成十一节结构化交接单，适用于 DeepSeek Harness 的会话连续性场景。",
   "license": "MIT",

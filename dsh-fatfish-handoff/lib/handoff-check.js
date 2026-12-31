@@ -4,7 +4,7 @@ import { localAbsolute } from './project-scope.js'
 import { directBan, isolatedAside, reviewDraft } from './handoff-review.js'
 import { alignments, restoration } from './handoff-restore.js'
 import { privateOrAuthority } from './session-card.js'
-import { PROBE_SOURCE, parseHandoffCommand, handoffLabel, hasSemanticVerdict } from './core.js'
+import { PROBE_SOURCE, handoffLabel, hasSemanticVerdict } from './core.js'
 
 const MAX_BYTES = 64 * 1024
 const sections = ['任务来源', '目标与完成标准', '进度盘点', '关键决策', '涉及文件', '已知坑', '当前卡点', '下一步', '约束', '复跑命令', '代码状态']
@@ -350,7 +350,7 @@ export function workspaceLine(text, cwd) {
 }
 
 async function checkWrite(ctx, job, exec, result, edits) {
-  const { agent, signal, toolSet } = exec
+  const { agent, signal } = exec
   const { path, pins, original } = job
   const value = result.value
   if (result.isError !== false || value?.operation !== 'create' || value.before !== null ||
@@ -372,8 +372,8 @@ async function checkWrite(ctx, job, exec, result, edits) {
     job.detail = 'workspaceSource'
     return 'pending'
   }
-  if (job.scopePending || job.withdrawalPending) {
-    job.detail = job.withdrawalPending ? (job.scopePending ? 'scopeAndWithdrawal' : 'withdrawal') : 'scope'
+  if (job.withdrawalPending) {
+    job.detail = 'withdrawal'
     return 'pending'
   }
   const prose = new Map()
@@ -417,7 +417,8 @@ async function checkWrite(ctx, job, exec, result, edits) {
         plan = { ...plan, status: 'repair', detail: result.unrelated.length ? 'pairedAside' : 'verbatim', clean: plan.clean ?? lines.join('\n') }
       }
     } else if (candidate && result.restore) {
-      unresolved = batch.unresolved === true
+      // `candidate` and `batch` are mutually exclusive, so `batch` is false here.
+      unresolved = false
       const lines = value.after.split('\n')
       lines[candidate.index] = candidate.value
       plan = { status: 'repair', detail: 'verbatim', clean: lines.join('\n'), all: initial }
@@ -433,7 +434,10 @@ async function checkWrite(ctx, job, exec, result, edits) {
   // Keep the native sandbox, tool admission and stale-version policy. Never
   // fall back to a raw write, a read that refreshes authority or a second edit.
   const tools = ctx.get('tools', false)
-  if (!tools || !toolSet?.view(agent).has('edit') || exec.parent !== undefined) return 'pending'
+  if (!tools || exec.parent !== undefined) return 'pending'
+  let editTool
+  try { editTool = tools.get('edit', agent) } catch { return 'pending' }
+  if (!editTool) return 'pending'
   if (signal.aborted || job.cancelled) return 'pending'
   const text = value.after
   const crlf = raw.includes('\r\n')
@@ -455,7 +459,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   let batch
   edits.set(job.editId, job)
   try {
-    batch = await tools.execute({ agent, signal, toolSet, calls: [
+    batch = await tools.execute({ agent, signal, calls: [
       { type: 'tool-call', id: job.editId, name: 'edit', arguments: JSON.stringify(args) },
     ] })
   } finally {
@@ -490,7 +494,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   return 'repaired'
 }
 
-export function installHandoffCheck(ctx, observeRead) {
+export function installHandoffCheck(ctx) {
   const jobs = new WeakMap()
   // Preserve the host policy and any refusal. An unguarded backend still has
   // to compare the exact revision observed on this one fresh document.
@@ -526,12 +530,9 @@ export function installHandoffCheck(ctx, observeRead) {
     if (event.type === 'user/message' && event.data?.id === job.id &&
         event.data.source?.kind === PROBE_SOURCE && event.data.source.guardDraft === session.id) job.active = true
     else if ((job.active && event.type === 'turn/end') ||
-        (event.type === 'command/run' && event.data?.name === 'handoff' &&
-          ['pin', 'unpin', 'reset'].includes(parseHandoffCommand(event.data.args).verb)) ||
         (event.type === 'user/message' && event.data?.source?.kind === 'user')) cancel(session)
   }
   ctx.on('fs/observed', (target, observation, actor) => {
-    observeRead?.(target, observation, actor)
     const job = jobs.get(actor?.agent?.session)
     if (!job?.active || job.agent !== actor.agent || observation?.kind !== 'present') return
     const entry = { target, version: observation.version, callId: actor.callId }

@@ -1,7 +1,7 @@
 /**
  * Pure logic for dsh-fatfish-handoff.
  *
- * Nothing in this file imports a DSH package, so it can be unit tested with
+ * Nothing in this file imports a DSH package, so it can be exercised with
  * plain Node and the host plugin can stay dependency-free.
  *
  * The central rule of this plugin:
@@ -14,13 +14,14 @@ import { basename, isAbsolute, normalize, relative, resolve } from 'node:path'
 import { conflictingPlannedEdit, fileRules } from './behavior-check.js'
 import { sourceSpans } from './natural-facts.js'
 
-/** Source kind used by the probe/advice messages this plugin injects. */
+/** Source kind used by the messages this plugin injects. */
 export const PROBE_SOURCE = 'dsh-fatfish-handoff'
 export const RECOVERY_SOURCE = 'dsh-fatfish-handoff-recovery'
-/** Marker that identifies the real self-check prompt (advice messages do not carry it). */
+// Historical wire-compatible names: PROBE_MARKER, REPORT_FIELD's `guard*` source
+// fields, and the `DSH_GUARD_JSON` report marker are persisted in logs and state.
+// Keep them as-is; renaming would break reading existing logs.
+/** Marker that identifies the real self-check prompt. */
 export const PROBE_MARKER = '[[DSH-CONTEXT-GUARD:PROBE:'
-/** Marker used by short advisory injections so the fold can ignore them. */
-export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
 /**
  * Source field carrying the machine report of a background self-check.
  *
@@ -32,11 +33,9 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 19
+export const STATE_VERSION = 20
 
 const MAX_FILES = 200
-export const MAX_PINS = 20
-export const MAX_PIN_LENGTH = 1000
 const MAX_PENDING_WRITES = 40
 const MAX_PENDING_COMMANDS = 8
 const MAX_REPORT_CONSTRAINTS = 40
@@ -110,17 +109,12 @@ export function initialGuardState(header = {}, inheritedEventCount = 0) {
     firstAudit: null,
     probe: emptyProbe(),
     report: null,
-    userVerdict: null,
-    pins: [],
     files: [],
     pendingWrites: [],
     handoff: null,
     openTurn: null,
     pendingCommands: [],
     request: null,
-    // Bumped by the dock show flow (client half); kept for state compatibility.
-    // matches this value, so a hidden dock can always be brought back.
-    dockEpoch: 0,
     updatedAt: 0,
   }
 }
@@ -288,7 +282,6 @@ function foldNotice(state, source, event, time) {
       answerText: '',
     },
     firstAudit: firstAudit(state,event,report,source.principal === undefined && source.form === 'notice'),
-    ...(report.inbox ? { userVerdict: null } : {}),
     report,
   }, time)
 }
@@ -372,7 +365,6 @@ export function applyGuardEvent(state, event) {
           forCompactionSeq: lastCompaction.seq,
           answeredForCompactionSeq: state.probe.answeredForCompactionSeq,
         },
-        userVerdict: null,
       }, time)
     }
 
@@ -443,7 +435,7 @@ export function applyGuardEvent(state, event) {
           probe.forCompactionSeq = seq
         }
         return touch(state, { reviewSeq:event.seq, auditRevision:state.auditRevision + 1, report:null,
-          firstAudit:null, userVerdict:null, probe, handoff:null, pendingCommands:[] },time)
+          firstAudit:null, probe, handoff:null, pendingCommands:[] },time)
       }
       if (source?.kind === PROBE_SOURCE && !currentReview(state,source)) return state
       if (row?.role === 'user' && source?.kind === PROBE_SOURCE && source.form === 'notice' &&
@@ -564,8 +556,6 @@ export function applyGuardEvent(state, event) {
 
     case 'command/run': {
       if (data.name !== 'handoff') return state
-      if (parseHandoffCommand(data.args).verb === 'pin' &&
-          (data.source?.kind !== 'user' || data.source.principal !== undefined)) return state
       const commandId = typeof data.commandId === 'string' ? data.commandId : ''
       if (commandId.length === 0) return state
       const pendingCommands = [
@@ -581,76 +571,14 @@ export function applyGuardEvent(state, event) {
       const pending = state.pendingCommands.find((entry) => entry.commandId === commandId)
       if (pending === undefined) return state
       const pendingCommands = state.pendingCommands.filter((entry) => entry.commandId !== commandId)
-      if (data.kind !== 'success') return touch(state, { pendingCommands }, time)
-      return applyGuardCommand(state, pending.args, data.text, time, numberOr(event.seq, 0), pendingCommands)
+      // A finished command only leaves the pending list. The old pin/verdict
+      // state transitions belonged to commands this fork no longer recognizes.
+      return touch(state, { pendingCommands }, time)
     }
 
     default:
       return state
   }
-}
-
-/** Apply a successful `/handoff` command's state transition. */
-function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) {
-  const command = parseHandoffCommand(args)
-  let patch = { pendingCommands }
-  if (state.handoff?.path && ['pin', 'unpin', 'reset'].includes(command.verb)) {
-    patch.handoff = { ...state.handoff, status: 'pending', detail: null, review: undefined }
-  }
-  if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
-    patch = { ...patch, ...expireAudit(state) }
-  }
-  if (command.verb === 'verdict') {
-    patch = {
-      ...patch,
-      userVerdict: {
-        level: command.level,
-        reason: (command.reason.length > 0 ? command.reason : '人工判定').slice(0, 1000),
-        at: time,
-        seq,
-      },
-      probe: {
-        ...state.probe,
-        status: 'answered',
-        answerSeq: seq,
-        answerAt: time,
-        answeredForCompactionSeq: state.lastCompaction?.seq ?? state.probe.forCompactionSeq,
-        answerText: '',
-      },
-    }
-  } else if (command.verb === 'pin') {
-    // Replay successful historical events with their original bounds.
-    // New commands reject overflow before they can produce success.
-    const text = command.text.trim().slice(0, MAX_PIN_LENGTH)
-    if (text.length > 0) {
-      const pins = [
-        ...state.pins.filter((pin) => pin.text !== text),
-        { text, at: time, seq },
-      ].slice(-MAX_PINS)
-      patch = { ...patch, pins }
-    }
-  } else if (command.verb === 'unpin') {
-    if (command.text === 'all') patch = { ...patch, pins: [] }
-    else {
-      const index = Number.parseInt(command.text, 10)
-      if (Number.isSafeInteger(index) && index > 0 && index <= state.pins.length) {
-        patch = { ...patch, pins: state.pins.filter((_, i) => i !== index - 1) }
-      }
-    }
-  } else if (command.verb === 'reset') {
-    patch = {
-      ...patch,
-      compactions: 0,
-      lastCompaction: null,
-      lastSummary: null,
-      probe: emptyProbe(),
-      report: null,
-      userVerdict: null,
-    }
-  } else if (command.verb === 'show') {
-    patch = { ...patch, dockEpoch: numberOr(state.dockEpoch, 0) + 1 }
-  }
-  return touch(state, patch, time)
 }
 
 /**
@@ -670,7 +598,7 @@ export function parseHandoffCommand(raw) {
 }
 
 /** Normalize one path against the session cwd. */
-export function normalizePath(cwd, path) {
+function normalizePath(cwd, path) {
   if (typeof path !== 'string' || path.trim().length === 0) return null
   const raw = path.trim().replace(/^[`'"]+|[`'"]+$/g, '')
   if (raw.length === 0) return null
@@ -682,7 +610,7 @@ export function normalizePath(cwd, path) {
 }
 
 /** Display a path relative to the session cwd when it is inside it. */
-export function displayPath(cwd, abs) {
+function displayPath(cwd, abs) {
   if (typeof abs !== 'string' || abs.length === 0) return ''
   if (typeof cwd !== 'string' || cwd.length === 0) return abs
   try {
@@ -716,7 +644,7 @@ function sizeOfChange(addedText, removedText) {
 }
 
 /** Extract the write footprint of one file-writing tool call, if any. */
-export function writeFromToolCall(name, rawArguments, cwd) {
+function writeFromToolCall(name, rawArguments, cwd) {
   if (typeof name !== 'string' || typeof rawArguments !== 'string') return null
   let args
   try {
@@ -775,8 +703,9 @@ function mergeFileRecord(files, write, time) {
 
 /**
  * Parse the machine-readable report the probe asks the model to emit.
- * Accepted forms: a `DSH_GUARD_JSON:` line, a ```json fenced block, or an
- * object carrying a `verdict` plus at least one report field.
+ * Accepted forms: an explicit `DSH_GUARD_JSON:` line, or a ```json fenced
+ * block covering the whole answer. A bare JSON object with neither explicit
+ * envelope is rejected.
  */
 // Live automatic model answers, not backward-compatible archived notices.
 // Do not extract a green example from prose or an earlier JSON object when the
@@ -786,11 +715,14 @@ export function parseCompleteReport(text, at, seq, compactionSeq) {
   const marker = 'DSH_GUARD_JSON:'
   const parts = text.trim().split(marker)
   if (parts.length > 2) return null
+  const marked = parts.length === 2
   let raw = parts.at(-1).trim()
   if (raw.startsWith('```')) {
     const fenced = /^```(?:json)?\s*([\s\S]+?)\s*```$/iu.exec(raw)
     if (!fenced) return null
     raw = fenced[1]
+  } else if (!marked) {
+    return null
   }
   try {
     const value = JSON.parse(raw)
@@ -835,7 +767,7 @@ export function parseReport(text, at, seq, forCompactionSeq) {
 }
 
 /** Extract one balanced JSON object starting at `start`. */
-export function extractBalancedJson(text, start) {
+function extractBalancedJson(text, start) {
   let depth = 0
   let inString = false
   let escaped = false
@@ -981,11 +913,6 @@ function bigrams(text) {
     grams.push(normalized.slice(index, index + 2))
   }
   return grams
-}
-
-/** Heuristic: did the report's constraint text preserve this pinned constraint? */
-export function matchesPin(pinText, reportTexts) {
-  return comparePin(pinText, reportTexts) === true
 }
 
 const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|(?:do not|must not|don't|never)\s+)/iu
@@ -1275,22 +1202,6 @@ export function assessReport(state, report, cardCheck) {
   const checks = { constraints: 'n/a', files: 'n/a', next: 'n/a' }
   let level = VERDICTS.has(report.verdict) ? report.verdict : 'green'
 
-  const reportConstraintTexts = report.constraints.map((entry) => entry.text)
-  const confirmedTexts = report.constraints.filter((entry) => entry.certain !== false).map((entry) => entry.text)
-  // Keep exact contradictions visible even when the report labels them uncertain.
-  const matches = state.pins.map((pin) => {
-    const outcome = comparePin(pin.text, reportConstraintTexts)
-    if (outcome === 'conflict') return outcome
-    const [rule] = fileRules({items:[{kind:'ban',text:pin.text}]})
-    if (Number.isSafeInteger(pin.seq) && rule) {
-      const relevant = report.constraints.filter(item => item.certain !== false && ['', 'p' + pin.seq].includes(claimSource(item)))
-      if (!relevant.some(item => claimRules(item).some(r => r.op === rule.op && r.name === rule.name))) return false
-      return comparePin(pin.text, relevant.map(item => item.text))
-    }
-    if (confirmedTexts.length === reportConstraintTexts.length) return outcome
-    return comparePin(pin.text, confirmedTexts)
-  })
-  const pinsMatched = matches.filter((outcome) => outcome === true).length
   const reportPaths = report.files
     .map((entry) => normalizePath(state.cwd, entry.path))
     .filter((path) => path !== null)
@@ -1300,24 +1211,8 @@ export function assessReport(state, report, cardCheck) {
   const missing = actualPaths.filter((path) => !reportSet.has(path))
   const phantom = reportPaths.filter((path) => !actualSet.has(path))
 
-  if (state.pins.length > 0) {
-    if (matches.includes('conflict')) {
-      level = 'red'
-      checks.constraints = 'fail'
-      reasons.push('报告与明确禁令冲突，暂停相关操作并核对用户原话')
-    } else if (pinsMatched === 0) {
-      level = 'red'
-      checks.constraints = 'fail'
-      reasons.push(`固定的 ${state.pins.length} 条不可动约束一条都没有被复述`)
-    } else if (pinsMatched < state.pins.length) {
-      level = bump(level, 'yellow')
-      checks.constraints = 'warn'
-      reasons.push(`固定约束只复述了 ${pinsMatched}/${state.pins.length} 条`)
-    } else {
-      checks.constraints = 'pass'
-    }
-  } else if (report.constraints.length === 0) {
-    // "无" is a legitimate answer when nothing is pinned; only note it.
+  if (report.constraints.length === 0) {
+    // "无" is a legitimate answer when no constraint was given; only note it.
     checks.constraints = 'pass'
     notes.push('报告没有列出约束（若确实没有不可动约束则正常）')
   } else {
@@ -1439,8 +1334,6 @@ export function assessReport(state, report, cardCheck) {
       reportedFiles: reportPaths.length,
       missing: missing.length,
       phantom: phantom.length,
-      pins: state.pins.length,
-      pinsMatched,
     },
     comparedAt: numberOr(report.at, state.updatedAt),
   }
@@ -1451,7 +1344,7 @@ function dedupe(list) {
 }
 
 /** Effective verdict, or null when no current (non-stale) verdict exists. */
-export function effectiveVerdict(state) {
+function effectiveVerdict(state) {
   const latestCompactionSeq = state.lastCompaction?.seq ?? null
   const reportCurrent =
     state.report !== null &&
@@ -1459,17 +1352,6 @@ export function effectiveVerdict(state) {
     state.report.assessment !== null
   const reportLevel = reportCurrent ? state.report.assessment.level : null
   const reportAt = reportCurrent ? state.report.at : 0
-  const userAt = state.userVerdict?.at ?? 0
-  // Missing (undefined) and explicit null both mean "no user verdict".
-  if (state.userVerdict != null && (!reportCurrent || userAt >= reportAt)) {
-    return {
-      level: state.userVerdict.level,
-      source: 'user',
-      reason: state.userVerdict.reason,
-      at: state.userVerdict.at,
-      seq: state.userVerdict.seq,
-    }
-  }
   if (reportCurrent && reportLevel !== null) {
     return {
       level: reportLevel,
@@ -1483,7 +1365,7 @@ export function effectiveVerdict(state) {
 }
 
 /** Advice text for one verdict level. */
-export function adviceFor(level) {
+function adviceFor(level) {
   if (level === 'green') return '🟢 仅在当前授权内继续。'
   if (level === 'yellow') return '🟡 先补核受影响的步骤，其他已授权工作可继续。'
   if (level === 'red') return '🔴 暂停相关操作，先核对约束和受影响步骤。'
@@ -1524,7 +1406,6 @@ export function buildView(state) {
     cwd: state.cwd,
     compactions: state.compactions,
     lastCompaction: state.lastCompaction,
-    dockEpoch: numberOr(state.dockEpoch, 0),
     probe: {
       status: state.probe.status,
       forCompactionSeq: state.probe.forCompactionSeq,
@@ -1554,8 +1435,6 @@ export function buildView(state) {
           unknowns: report.unknowns,
           spotCheckFile: report.spotCheckFile,
         },
-    // Keep the one-based desktop list aligned with /handoff unpin.
-    pins: state.pins.slice(),
     files: state.files.slice(0, 20).map((entry) => ({
       path: displayPath(state.cwd, entry.abs),
       writes: entry.writes,
@@ -1599,14 +1478,6 @@ objective / done / verified / decisions / failedAttempts 是可选字段，但�
 `
 }
 
-/** Short model-facing advice injected after a user verdict. */
-export function buildAdviceMessage(level) {
-  return `${ADVICE_MARKER}
-上下文交接哨兵判定：${adviceFor(level)}
-单次告警不能证明上下文丢失。没有用户明确确认，不写交接单、不切换会话。`
-}
-
-/** Human-readable summary of a guard state for command replies. */
 /** Flatten one activation output (content blocks, messages, or plain text) into plain text. */
 export function textFromOutput(output) {
   if (typeof output === 'string') return output
@@ -1621,7 +1492,7 @@ export function textFromOutput(output) {
 }
 
 /** Short human label for one verdict level. */
-export function verdictLabel(level) {
+function verdictLabel(level) {
   if (level === 'green') return '🟢 GREEN'
   if (level === 'red') return '🔴 RED'
   if (level === 'yellow') return '🟡 YELLOW'
@@ -1659,7 +1530,6 @@ export function buildVerdictNotice(report, assessment) {
 }
 
 export const MAX_REVIEW_MESSAGES = 24
-export const DRAFT_PIN_NOTICE = '本会话有固定记录未自动带入草稿。请回原会话确认哪些约束仍然适用，在副本中补齐后再交接。'
 export const HANDOFF_SCOPE_NOTICE = '有固定约束未自动纳入，请对照原会话仍生效的约束与完整正文'
 export const HANDOFF_WITHDRAWAL_NOTICE = '本任务有撤回记录，请按来源人工核对仍生效的限制'
 
@@ -1839,7 +1709,6 @@ export function buildStatusText(state) {
     lines.push(`- 模型：${state.request.provider ?? '?'}/${state.request.model ?? '?'}${window}`)
   }
   lines.push(`- 自检状态：${state.probe.status}`)
-  if (state.pins.length > 0) lines.push(`- 固定约束：${state.pins.length} 条`)
   if (state.files.length > 0) lines.push(`- 实际写入文件：${state.files.length} 个`)
   if (state.report !== null) {
     const stale = state.lastCompaction !== null && state.report.forCompactionSeq !== state.lastCompaction.seq
@@ -1867,7 +1736,7 @@ function formatTime(ms) {
 /**
  * The prompt that makes the model write the handoff itself.
  *
- * A plugin can only see deterministic state (files, report, pins). The parts
+ * A plugin can only see deterministic state (files and report). The parts
  * that make a handoff useful — why a plan was rejected, what was tried and
  * failed, how "done" was verified — exist only in the model's context. So the
  * plugin asks the model to write the document, with the framework and the
@@ -1908,11 +1777,6 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   lines.push('- 写作规则只适用于这份交接单，不得变成接手人的动作或验收条件。')
   lines.push('- 用中文写；代码/命令保持原样。')
   lines.push('')
-  if (state.pins.length > 0) {
-    lines.push('当前固定禁令（原文列出，不继承操作权限）：')
-    for (const pin of state.pins) lines.push(`- ${pin.text}`)
-    lines.push('')
-  }
   if (report !== null && report.constraints.length > 0) {
     lines.push('自检报告里的约束（可核对）：')
     for (const constraint of report.constraints) {
@@ -1932,11 +1796,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
     lines.push('')
   }
   lines.push(`把文件写到工作目录的 \`${draftPath || '.dsh-handoff/HANDOFF-<日期>.md'}\`（用 write 工具，目录不存在就创建）。`)
-  if (state.pins.length > 0) {
-    lines.push('仅把本次指示中“当前固定禁令”清单里的原文逐条写在第 9 节的固定禁令栏。普通约束另列，不标为固定，不从旧对话继承授权。每条固定禁令独占一行，格式为减号、空格、原文，不加引号、加粗或解释。其他段落需要提及固定禁令时，指向第 9 节并保留其原意。')
-  } else {
-    lines.push('本次指示未列出固定禁令。第 9 节仍按原意保留普通约束和适用条件，不标为固定，不从旧对话继承授权。')
-  }
+  lines.push('本次指示未列出固定禁令。第 9 节仍按原意保留普通约束和适用条件，不标为固定，不从旧对话继承授权。')
   if (marker) lines.push('在第 11 节全部正文之后，最后单独写一行以下结束标记，只出现一次，后面不要再写内容：', marker)
   lines.push('仅创建这一个新文件。写完后回复文件路径和三句话以内的摘要，说明核验回执；不要把整篇文档粘贴回对话。无回执或自知仍有错误时标为待核验，不再自行写入。')
   if (effective !== null) {
@@ -2025,7 +1885,6 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push(`- 会话：\`${sessionId}\``)
   lines.push(`- 生成：${now}`)
   if (extra?.currentCard === true) lines.push('- 本地当前任务卡草稿：用户陈述及来源仅供核对，未独立验证，不继承操作权限；分享前请人工核查。未记录的事项保持未知，可在原会话核对来源。')
-  if (extra?.currentCard === true && extra.pinsOmitted) lines.push('- ' + DRAFT_PIN_NOTICE)
   if (extra?.currentCard === true && !objective) {
     lines.push('- 未识别当前目标，先别交接。可在原会话历史中查找材料与回看记录。对照原话，在副本中补齐目标、更正、限制、依据和下一步。')
   }
@@ -2047,9 +1906,6 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   if (report !== null && report.assessment !== null && report.assessment.reasons.length > 0) {
     lines.push('- 判定依据：')
     for (const reason of report.assessment.reasons.slice(0, 6)) lines.push(`  - ${reason}`)
-  }
-  if (state.userVerdict !== null && state.userVerdict.reason.length > 0) {
-    lines.push(`- 人工备注：${state.userVerdict.reason}`)
   }
   lines.push('')
 
@@ -2173,10 +2029,9 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
 
   lines.push('## 7. 约束（不能动的部分、风格、环境限制）')
   lines.push('')
-  if (state.pins.length === 0 && reportConstraints.length === 0 && extraConstraints.length === 0) {
+  if (reportConstraints.length === 0 && extraConstraints.length === 0) {
     lines.push('- ⚠️ 本稿未列出约束，不能据此推断没有限制。')
   } else {
-    state.pins.forEach((pin, index) => lines.push(`${index + 1}. **[固定]** ${pin.text}`))
     for (const constraint of reportConstraints) {
       const source = constraint.source.length > 0 ? `（来源：${constraint.source}）` : ''
       lines.push(`- ${constraint.text}${source}${constraint.certain === false ? ' ⚠️ 模型不确定' : ''}`)
@@ -2198,10 +2053,9 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push(`目标：${objective ?? '（见交接单，待确认）'}`)
   lines.push('')
   lines.push('不可动约束：')
-  if (state.pins.length > 0) state.pins.forEach((pin) => lines.push(`- ${pin.text}`))
   reportConstraints.forEach((constraint) => lines.push(`- ${constraint.text}`))
   extraConstraints.forEach((constraint) => lines.push(`- ${constraint}`))
-  if (state.pins.length === 0 && reportConstraints.length === 0 && extraConstraints.length === 0) lines.push('- （待补充）')
+  if (reportConstraints.length === 0 && extraConstraints.length === 0) lines.push('- （待补充）')
   lines.push('')
   lines.push('下一步：')
   if (steps.length === 0) lines.push('- （待补充）')
@@ -2210,10 +2064,4 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push('')
 
   return lines.join('\n')
-}
-
-/** Extract the first line of a user message for diagnostics. */
-export function previewText(value, max = 200) {
-  const text = stringOr(value)
-  return text.length <= max ? text : `${text.slice(0, max)}…`
 }

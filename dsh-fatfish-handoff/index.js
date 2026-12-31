@@ -1,8 +1,7 @@
 /**
  * dsh-fatfish-handoff — host half.
  *
- * Works beside dsh-context: dsh-context tells you what the context is made of;
- * this plugin decides when the context can no longer prove itself, by running
+ * This plugin decides when the context can no longer prove itself, by running
  * the three behavioral tests after every compaction, and by making the handoff
  * cheap (`/handoff`).
  *
@@ -21,20 +20,16 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { projectScope } from './lib/project-scope.js'
-import { explicitCommand, failure, handoffCardSections, lookupSession, privateOrAuthority, readSessionCard, success, captureTaskBoundary, userText, draftFormatNote } from './lib/session-card.js'
+import { explicitCommand, failure, handoffCardSections, lookupSession, privateOrAuthority, readSessionCard, captureTaskBoundary, userText, draftFormatNote } from './lib/session-card.js'
 import { probeInputs, recoveryText, latestCompaction, noticeReport } from './lib/session-recovery.js'
 import {
-  HANDOFF_SCOPE_NOTICE,
   HANDOFF_WITHDRAWAL_NOTICE,
-  DRAFT_PIN_NOTICE,
   PROBE_MARKER,
   PROBE_SOURCE,
   RECOVERY_SOURCE,
   REPORT_FIELD,
   resumesTask,
   STATE_VERSION,
-  MAX_PINS,
-  MAX_PIN_LENGTH,
   applyGuardEvent,
   assessReport,
   buildHandoffInstruction,
@@ -83,10 +78,18 @@ const DEFAULTS = {
 
 const VIEW_CACHE = new WeakMap()
 
-function boolOption(value, fallback) {
+function boolOption(value, fallback, key, warn) {
   if (typeof value === 'boolean') return value
-  if (value === 'true') return true
-  if (value === 'false') return false
+  if (typeof value === 'string') {
+    // Accept the usual human spellings; anything else keeps the fallback
+    // (fail-safe for options such as manualChecksOnly).
+    const token = value.trim().toLowerCase()
+    if (token === 'true') return true
+    if (token === 'false' || token === '0' || token === 'off' || token === 'no') return false
+  }
+  // An omitted option is not a mistake; an explicit invalid value is, and the
+  // caller is told which key was ignored instead of silently flipping it.
+  if (value !== undefined && typeof warn === 'function') warn(key, value, fallback)
   return fallback
 }
 
@@ -96,29 +99,29 @@ function numberOption(value, fallback, min, max) {
   return Math.min(max, Math.max(min, parsed))
 }
 
-function normalizeOptions(config) {
+function normalizeOptions(config, warn) {
   const raw = config !== null && typeof config === 'object' ? config : {}
   return {
-    enabled: boolOption(raw.enabled, DEFAULTS.enabled),
+    enabled: boolOption(raw.enabled, DEFAULTS.enabled, 'enabled', warn),
     // Preserve existing trigger combinations. An invalid explicit manual setting
     // must not silently authorize automatic model checks.
-    manualChecksOnly: boolOption(raw.manualChecksOnly, raw.manualChecksOnly !== undefined),
-    autoProbe: boolOption(raw.autoProbe, DEFAULTS.autoProbe),
+    manualChecksOnly: boolOption(raw.manualChecksOnly, raw.manualChecksOnly !== undefined, 'manualChecksOnly', warn),
+    autoProbe: boolOption(raw.autoProbe, DEFAULTS.autoProbe, 'autoProbe', warn),
     probeDelayMs: numberOption(raw.probeDelayMs, DEFAULTS.probeDelayMs, 0, 60_000),
     cooldownMs: numberOption(raw.cooldownMs, DEFAULTS.cooldownMs, 0, 24 * 60 * 60 * 1000),
-    rootsOnly: boolOption(raw.rootsOnly, DEFAULTS.rootsOnly),
+    rootsOnly: boolOption(raw.rootsOnly, DEFAULTS.rootsOnly, 'rootsOnly', warn),
     recoveryMaxBytes: Math.floor(numberOption(raw.recoveryMaxBytes, DEFAULTS.recoveryMaxBytes, 384, 12_000)),
     handoffDir:
       typeof raw.handoffDir === 'string' && raw.handoffDir.trim().length > 0
         ? raw.handoffDir.trim()
         : DEFAULTS.handoffDir,
-    backgroundProbe: boolOption(raw.backgroundProbe, DEFAULTS.backgroundProbe),
+    backgroundProbe: boolOption(raw.backgroundProbe, DEFAULTS.backgroundProbe, 'backgroundProbe', warn),
     probeProvider:
       typeof raw.probeProvider === 'string' && raw.probeProvider.trim().length > 0
         ? raw.probeProvider.trim()
         : DEFAULTS.probeProvider,
     probeTimeoutMs: numberOption(raw.probeTimeoutMs, DEFAULTS.probeTimeoutMs, 5_000, 10 * 60 * 1000),
-    pressureProbe: boolOption(raw.pressureProbe, DEFAULTS.pressureProbe),
+    pressureProbe: boolOption(raw.pressureProbe, DEFAULTS.pressureProbe, 'pressureProbe', warn),
     pressureThreshold: numberOption(raw.pressureThreshold, DEFAULTS.pressureThreshold, 0.1, 0.95),
     stepProbeInterval: numberOption(raw.stepProbeInterval, DEFAULTS.stepProbeInterval, 0, 1000),
   }
@@ -169,8 +172,14 @@ function withFreshReport(state, outcome) {
  * @param {object} config - row config from the bundle patch / profile patch
  */
 export function apply(ctx, config) {
-  const options = normalizeOptions(config)
   const logger = typeof ctx.logger === 'function' ? ctx.logger('dsh-fatfish-handoff') : console
+  const options = normalizeOptions(config, (key, value, fallback) => {
+    // Never echo an arbitrary config payload into the log.
+    const shown = typeof value === 'string'
+      ? JSON.stringify(value.length > 40 ? value.slice(0, 40) + '…' : value)
+      : value === null ? 'null' : typeof value
+    logger.warn(`dsh-fatfish-handoff: ignoring invalid boolean config "${key}"=${shown}; falling back to ${String(fallback)}`)
+  })
   if (!options.enabled) {
     logger.info('dsh-fatfish-handoff is disabled by config')
     return
@@ -191,11 +200,6 @@ export function apply(ctx, config) {
   const activeAudits = new WeakMap()
   const autoAttempts = new WeakMap() // one attempt per unchanged evidence version; never store conversations
   const guestTurns = new WeakSet()
-  const approvedPins = new WeakMap()
-  const pinReceipts = new WeakMap()
-  // Keep live scope proof separate from the persistent pin list. Loss of
-  // proof requires confirmation, never propagation of an old permission.
-  const restorablePins = new WeakMap()
   const scheduledCompactions = new WeakMap()
 
   // Older hosts may acknowledge followup() before the request reaches
@@ -214,10 +218,10 @@ export function apply(ctx, config) {
       session.header?.cwd === state.cwd && task.project === projectScope(session) ? task : null
   }
   const needsReviewScope = (session, state) => state.reviewSeq != null &&
-    (!reviewedTask(session, state) || !isMainSession(session) || !isOwner())
+    (!reviewedTask(session, state) || !isMainSession(session))
   const commandStatus = (session, state) => {
     if (needsReviewScope(session, state)) {
-      return buildStatusText({ ...state, report:null, userVerdict:null, handoff:null }) +
+      return buildStatusText({ ...state, report:null, handoff:null }) +
         '\n- 本次会话的原任务范围待确认。请核对原话和仍生效的限制，再明确当前目标。旧核对不会延续。'
     }
     const latest = latestHandoffs.get(session)
@@ -242,28 +246,28 @@ export function apply(ctx, config) {
     const task = reviewedTask(session, state)
     if (task) {
       const report = state.report?.seq < task.first ? null : state.report
-      const userVerdict = state.userVerdict?.seq < task.first ? null : state.userVerdict
       // The log has no dispatch event for a fork or an undelivered question.
       // Keep an old due slot only for its live task and unstarted first check.
       const compact = compactTasks.get(session)
       const seq = state.probe.forCompactionSeq
       if (state.probe.status === 'due' && seq < state.reviewSeq &&
           (compact?.task !== task || compact.seq !== seq || compact.startedAtSeq <= state.reviewSeq)) {
-        return { ...state, report, userVerdict, probe: { ...state.probe, status: 'none', forCompactionSeq: null } }
+        return { ...state, report, probe: { ...state.probe, status: 'none', forCompactionSeq: null } }
       }
-      return report === state.report && userVerdict === state.userVerdict ? state : { ...state, report, userVerdict }
+      return report === state.report ? state : { ...state, report }
     }
-    return { ...state, report:null, userVerdict:null, handoff:null, firstAudit:null,
+    return { ...state, report:null, handoff:null, firstAudit:null,
       probe:{ ...state.probe, status:'历史自检，当前任务待核验' } }
   }
 
   /** Read the guard projection state; never throw into a command or event handler. */
   const readState = (session) => {
     try {
-      return scopedState(reviewState(ctx.sessionProjections.stateOf(session, 'fatfishHandoff') ?? initialGuardState(session.header)))
+      return scopedState(reviewState(ctx.sessionProjections.stateOf(session, 'fatfishHandoff') ??
+        initialGuardState(session.header, session.inheritedEventCount ?? 0)))
     } catch (error) {
       logger.warn(`dsh-fatfish-handoff: cannot read projection state: ${String(error)}`)
-      return initialGuardState(session.header)
+      return initialGuardState(session.header, session.inheritedEventCount ?? 0)
     }
   }
 
@@ -403,17 +407,17 @@ export function apply(ctx, config) {
     }
   }
 
-  const isOwner = () => {
-    const principal = ctx.invocation?.peer?.principal
-    return principal === undefined || principal.kind === 'owner'
-  }
-
+  // A plugin's host context exposes no caller principal, so an owner gate here
+  // would always pass. The live main-session and guest-task checks below are
+  // the real restrictions.
   const ownerCommand = (agent, invocation, rootOnly = true) => {
-    if (!isOwner() || agentOf(agent.session) !== agent || (rootOnly && !isMainSession(agent.session))) return null
+    if (agentOf(agent.session) !== agent || (rootOnly && !isMainSession(agent.session))) return null
     return explicitCommand(agent.session, invocation)
   }
 
-  const trustedPins = (session, state) => state.pins.filter((pin) => approvedPins.get(session)?.has(pin.seq))
+  // The pin write path was removed with the old `/guard` commands, so no
+  // recorded pin can be approved as a live constraint any more.
+  const trustedPins = () => []
 
   // No task means no card, history lookup or recovery binding. Count only
   // observable changes in this live session, independent of compression IDs.
@@ -693,7 +697,9 @@ export function apply(ctx, config) {
     if (!agent.inbox || !session.id || session.header?.id !== session.id || !Number.isSafeInteger(session.seq)) return false
     try {
       const inbox = ctx.sessionProjections.stateOf(session, 'inbox')
-      return Array.isArray(inbox?.['next-turn']) && Array.isArray(inbox?.['next-step'])
+      // DSH 0.4.0-rc.2 nests the two queues under `queues`; older hosts exposed
+      // them at the top level. Only the nested shape proves a durable inbox.
+      return Array.isArray(inbox?.queues?.['next-turn']) && Array.isArray(inbox?.queues?.['next-step'])
     } catch {
       return false
     }
@@ -757,7 +763,7 @@ export function apply(ctx, config) {
     if (agent === undefined || typeof agent.followup !== 'function') return false
     const state = readState(session)
     const task = currentTask(session)
-    if (state.reviewSeq != null && (!task || !isOwner() || guestTurns.has(session) || !isMainSession(session))) return false
+    if (state.reviewSeq != null && (!task || guestTurns.has(session) || !isMainSession(session))) return false
     const changed = task?.changed
     // Pins enter the request only via the scope and wording checks below.
     // A matching owner statement still has its own independent source.
@@ -767,19 +773,16 @@ export function apply(ctx, config) {
     try {
       const marker = '<!-- dsh-fatfish-handoff-end:' + stamp.slice(-8) + ' -->'
       const project = projectScope(session, { localDirectory: true })
-      const sources = restorablePins.get(session)
-      const active = state.pins.filter(pin => project !== null && sources?.get(pin.seq) === project && safeBan(pin.text))
-      const pending = { scopePending: active.length !== state.pins.length, withdrawalPending: selection !== null }
-      // Do not let report text reintroduce suppressed pins in the prompt.
+      const pending = { withdrawalPending: selection !== null }
+      // Do not let report text reintroduce suppressed constraints in the prompt.
       const report = !selection && state.report
-        ? { ...state.report, constraints: [], verify:pending.scopePending ? [] : state.report.verify } : null
-      const draft = { ...state, pins: active, report }
+        ? { ...state.report, constraints: [] } : null
+      const draft = { ...state, report }
       const message = createInboxMessage({
         content: [{ type: 'text', text: buildHandoffInstruction(draft, { draftPath, marker }) }],
         source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath,
           ...(state.reviewSeq == null ? {} : { guardReviewSeq:state.reviewSeq }) },
       })
-      if (pending.scopePending) message.source.guardDraftScopePending = true
       if (selection) {
         message.source.guardDraftWithdrawalPending = true
         const locations = (selection.withdrawn ?? []).map(item => item.id).join('、')
@@ -792,8 +795,8 @@ export function apply(ctx, config) {
       if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       let finishCheck
       const queued = { id: message.id, status: 'requested', path: draftPath, ...pending }
-      if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
-        const pins = active.map(({ text }) => ({ text, restore: true }))
+      if (isMainSession(session) && !guestTurns.has(session)) {
+        const pins = []
         // Explicit task bans are check-only. Never restore an inferred rule,
         // a probe report, or a project memory as if it were an owner pin.
         if (task) {
@@ -884,10 +887,11 @@ export function apply(ctx, config) {
       // legacy in-conversation probe.
       const compaction = latestCompaction(session)
       const task = currentTask(session)
+      let key
       let budget
       // Older hosts can expose a successful projection without eventAt().
       if (compaction || (task === null && state.lastCompaction?.failed === false)) {
-        const key = task ?? session
+        key = task ?? session
         // auditRevision/task.changed deliberately protect delivery of an old
         // report after *any* owner intervention. They are not a spending key.
         const revision = task === null ? unboundRevision(session, state) : createHash('sha256').update(JSON.stringify(
@@ -902,8 +906,15 @@ export function apply(ctx, config) {
         budget = {revision, issued:0, skipped:0}
         autoAttempts.set(key, budget)
       }
+      // A failed or undelivered attempt must not poison this evidence version.
+      // Release only the record this run wrote, so a later trigger can retry;
+      // a delivered verdict or a queued legacy probe keeps its record.
+      const releaseBudget = () => {
+        if (key !== undefined && budget !== undefined && autoAttempts.get(key) === budget) autoAttempts.delete(key)
+      }
       if (options.backgroundProbe) {
         if (subagentService() === undefined) {
+          releaseBudget()
           finishRecovery(session, compaction)
           logger.warn('dsh-fatfish-handoff: backgroundProbe is on but the subagents service is unavailable; leaving the probe due')
           return
@@ -918,10 +929,12 @@ export function apply(ctx, config) {
             return
           }
           // The missing verdict is still unknown. Recovery of scoped facts is deterministic.
+          releaseBudget()
           finishRecovery(session, compaction)
           logger.warn('dsh-fatfish-handoff: background probe produced no verdict; leaving the probe due')
           return
         } catch (error) {
+          releaseBudget()
           finishRecovery(session, compaction)
           logger.warn(`dsh-fatfish-handoff: background probe failed: ${String(error)}`)
           return
@@ -932,6 +945,7 @@ export function apply(ctx, config) {
         if (budget) budget.issued = 1
         logger.info(`dsh-fatfish-handoff: auto probe queued for ${session.id} (${reason})`)
       } catch (error) {
+        releaseBudget()
         logger.warn(`dsh-fatfish-handoff: auto probe failed: ${String(error)}`)
       }
     }
@@ -1039,7 +1053,10 @@ export function apply(ctx, config) {
 
   // The projection is the durable truth: it folds compactions, file writes,
   // probe messages, answers, and /handoff verdicts from the session log.
-  ctx.sessionProjections.register({
+  // Definitions install synchronously but the handle is delivered later, and a
+  // failed registration rejects the returned thenable. Observe that rejection
+  // without making apply() asynchronous or changing registration semantics.
+  Promise.resolve(ctx.sessionProjections.register({
     key: 'fatfishHandoff',
     stateSchema,
     stateVersion: STATE_VERSION,
@@ -1049,6 +1066,8 @@ export function apply(ctx, config) {
       viewSchema,
       view: state => cacheView(reviewState(state)),
     },
+  })).catch((error) => {
+    logger.error(`dsh-fatfish-handoff: projection registration failed: ${String(error)}`)
   })
 
   const readScope = session => session && isMainSession(session) && !guestTurns.has(session) ? currentTask(session) : null
@@ -1075,7 +1094,6 @@ export function apply(ctx, config) {
     }
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
-      if (event.data?.source?.kind === 'user' && !resumesTask(userText(event))) restorablePins.delete(session)
       const pending = pendingAudits.get(session)
       if (pending && pending.id === event.data?.id) {
         if (!event.data.source?.guardInbox) reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
@@ -1090,23 +1108,6 @@ export function apply(ctx, config) {
       if (captured?.waiting) {
         captured.waiting = false
         if (captured.task === currentTask(session)) scheduleAutoProbe(session, captured.seq)
-      }
-    }
-    if (type === 'command/done') {
-      const pending = pinReceipts.get(session)
-      const finished = pending && pending.command === event.data?.commandId
-      if (finished) pinReceipts.delete(session)
-      if (finished && pending.verb === 'pin' && event.data.kind === 'success') {
-        const pins = approvedPins.get(session) ?? new Set()
-        pins.add(event.seq)
-        approvedPins.set(session, pins)
-        // A repeat replaces the live receipt. Once removed, an identical new
-        // pin has no predecessor and cannot revive the paused association.
-        const task = retainedTask(session)
-        if (task?.filePins?.delete(pending.repeat)) task.filePins.add(event.seq)
-        const sources = restorablePins.get(session) ?? new Map()
-        sources.set(event.seq, projectScope(session, { localDirectory: true }))
-        restorablePins.set(session, sources)
       }
     }
     if (isMainSession(session) && (type === 'turn/end' || type === 'user/message')) {
@@ -1185,7 +1186,7 @@ export function apply(ctx, config) {
 
       if (command.verb === 'check') {
         if (needsReviewScope(session, state)) {
-          return failure('未启动自检。请回到机主的主会话，核对仍适用的限制并明确当前目标，再运行 /handoff check。')
+          return failure('未启动自检。请回到主会话，核对仍适用的限制并明确当前目标，再运行 /handoff check。')
         }
         if (state.probe.status === 'queued') {
           return {
@@ -1223,8 +1224,8 @@ export function apply(ctx, config) {
             if (!matchesAuditCompaction(target, readState(session).lastCompaction)) return failure('自检期间发生了新压缩，旧回执未写入。')
             if (!deliverVerdict(agent, outcome, target)) return failure('自检作用域已变更或无法送达，请重新核对。')
             finishRecovery(session, compaction)
-            // `/handoff check` returns the full state of record: a separate
-            // no separate status command is needed to see the verdict.
+            // `/handoff check` returns the full state of record, so the verdict
+            // is shown right here.
             return { kind: 'success', text: commandStatus(session, withFreshReport(state, outcome)) }
           } catch (error) {
             logger.warn(`dsh-fatfish-handoff: background self-check failed: ${String(error)}`)
@@ -1258,17 +1259,16 @@ export function apply(ctx, config) {
         if (command.text === '') {
           const requested = requestHandoff(session, agent)
           if (!requested) {
-            return failure('未能确认模型收到本次交接单请求。先检查原会话，避免重复生成。需要手动整理时，可由所有者输入 /handoff draft 生成本地草稿。')
+            return failure('未能确认模型收到本次交接单请求。先检查原会话，避免重复生成。需要手动整理时，可在主会话输入 /handoff draft 生成本地草稿。')
           }
           return {
             kind: 'success',
             text: [
               '已把写交接单的请求交给模型，尚未确认写入。生成交接单可能经云端并计费。',
-              requested.scopePending || requested.withdrawalPending
+              requested.withdrawalPending
                 ? '本次将跳过写后的模型审核，请手动核对。'
                 : '满足核验条件时，当前模型还会对照选入的用户消息审核新稿，可能另行计费。较早的材料可能不在审核范围内。',
               ...(requested.target ? [requested.target] : []),
-              ...(requested.scopePending ? [HANDOFF_SCOPE_NOTICE + '。'] : []),
               ...(requested.withdrawalPending ? [HANDOFF_WITHDRAWAL_NOTICE + '。'] : []),
               '核对后请把完整正文提供给新会话。',
               '想要不依赖模型的确定性草稿，用 `/handoff draft`。',
@@ -1278,7 +1278,7 @@ export function apply(ctx, config) {
         // Only an explicit current root owner may export the deterministic
         // task card. The preexisting model handoff path remains unchanged.
         if (ownerCommand(agent, invocation) === null || guestTurns.has(session)) {
-          return failure('任务卡草稿只接受当前主会话的所有者命令。')
+          return failure('任务卡草稿只接受当前主会话里的显式命令。')
         }
         const cwd = typeof session.header?.cwd === 'string' && session.header.cwd.length > 0 ? session.header.cwd : process.cwd()
         let measurement = null
@@ -1298,8 +1298,7 @@ export function apply(ctx, config) {
         }
         const task = readScope(session)
         const card = task === null ? null : readSessionCard(session, trustedPins(session, state), task)
-        const pinsOmitted = card === null && state.pins.length > 0
-        const extra = { ...handoffCardSections(card), currentCard: true, pinsOmitted }
+        const extra = { ...handoffCardSections(card), currentCard: true }
         if (task === null) {
           extra.pending.push(...suspendedReference(session, trustedPins(session, state)).slice(0, 1))
           const hint = draftHints.get(session)
@@ -1312,7 +1311,7 @@ export function apply(ctx, config) {
         }
         // Session-wide file totals and old model reports cannot establish
         // current-task facts. They remain inspectable in the original host.
-        const draftState = { ...state, report: null, files: [], pins: [], userVerdict: null }
+        const draftState = { ...state, report: null, files: [] }
         const markdown = buildHandoffMarkdown({
           state: draftState,
           extra,
@@ -1330,7 +1329,6 @@ export function apply(ctx, config) {
           return {
             kind: 'success',
             text: (extra.objective ? '' : '草稿未识别当前目标，先别交接。请对照原话补齐副本。\n') +
-              (pinsOmitted ? DRAFT_PIN_NOTICE + '\n' : '') +
               `交接单已写入：\n${file}\n\n---\n${markdown}`,
           }
         } catch (error) {

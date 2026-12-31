@@ -25,7 +25,7 @@ export function reviewScope(safeBan) {
     // Never cut a quotation, revocation or condition off a multi-line
     // message. Neither sending the prefix nor assuming it is irrelevant is safe.
     const mixed = boundary.kind === 'start' && !/^(?:本轮)?目标\s*[:：]/u.test(text)
-    if (rows.length <= MAX_REVIEW_MESSAGES) rows.push(mixed || boundary.line > 0 ? null : event.seq)
+    if (rows.length < MAX_REVIEW_MESSAGES) rows.push(mixed || boundary.line > 0 ? null : event.seq)
     // Keep the superseded scope for one step: a short confirmation between
     // the task and /handoff ("好的，重装一次") would otherwise leave the
     // review with a single non-task line. Only `capture` may fall back to it,
@@ -187,9 +187,6 @@ async function ask(llm, options, current) {
   }
   if (!finished) return { detail: 'incomplete' }
   if (typeof text !== 'string' || text.length > 1024) return null
-  // Exactly three members. No valid key, enum or row ID contains a colon.
-  // Reject duplicates (even escaped keys) before JSON.parse keeps the last one.
-  if (text.split(':').length !== 4) return null
   let result
   try { result = JSON.parse(text) } catch { return null }
   if (!result || Object.keys(result).sort().join() !== 'fidelity,missing,unrelated' ||

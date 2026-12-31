@@ -32,11 +32,15 @@ export function userText(event) {
 const goalLine = /^(?:本轮)?目标\s*[:：]\s*(.+)$/u
 const continuingLines = /^(?:纠正\s+u\d+-\d+\s*[:：]|(?:需要|已提供)\[[^\]\r\n]+\]\s*[:：])/u
 const priorities = { ban: 0, correction: 1, goal: 2 }
-const credentials = /(?:\b(?:api[_. -]?(?:key|token|secret)|client[_. -]?secret|access[_. -]?token|refresh[_. -]?token|private[_. -]?key|password|passwd|credential|bearer)\b|\b[a-z][a-z0-9_]{1,80}_(?:secret|token|password|api_key|private_key)\b|密码|口令|凭据|令牌|私钥|密钥|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z\d_]{12,})/iu
+// Match real secret prefixes/PEM blocks and credential assignments, not bare
+// technical words like `token` (which also occur inside tokenMeter/tokens).
+const secretPrefix = /-----BEGIN [^-]*PRIVATE KEY-----|BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk-|gh[porsu]_|github_pat_|AKIA)[a-z\d_-]{12,}/iu
+const assignedSecret = /(?:\b(?:api[_. -]?(?:key|token|secret)|client[_. -]?secret|access[_. -]?token|refresh[_. -]?token|private[_. -]?key|password|passwd|secret|token|authorization|bearer|credential)\b|[a-z][a-z0-9_]{0,80}_(?:secret|token|password|api_key|private_key)\b)\s*[:=]\s*["']?(?!(?:string|number|boolean|undefined|null)\b)[^\s,;'"`]{3,}/iu
+const assignedSecretZh = /(?:密码|口令|密钥|凭据|令牌|私钥|验证码)(?!\s*(?:长度|位数|管理|策略|强度|算法|加密|格式|文件|字段|输入框))(?:\s*(?:是|为|[:：=])\s*|\s+)[^\s，。；、]{1,}/u
 const grantedAuthority = /(?:已授权|曾授权|可以授权|已批准|曾批准|(?:授权|批准|授予权限)\s*[:：]|(?:同意|允许)[^。\n]{0,30}(?:发布|部署|付款|删除|发送)|\b(?:authori[sz](?:e|ed|ation)|permissions?|approv(?:e|ed|al))\b)/iu
 
-const privateCapture = /\S+@\S+\.\S+|\bpin\s*[:=]?\s*\d{4,}|api[_ -]?key|password|passwd|secret|token|authorization|bearer|口令|密码|密钥|凭据|验证码|(?:^|[_\W])(?:otp|ssh[_ -]?key)(?=[_\W]|$)|(?:sk-|gh[porsu]_|github_pat_|AKIA)[\w-]{8,}|BEGIN .*PRIVATE KEY/iu
-export const containsCredential = text => credentials.test(text) || privateCapture.test(text)
+const privateCapture = /(?:\bpin\s*[:=]?\s*\d{4,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,})/iu
+export const containsCredential = text => secretPrefix.test(text) || assignedSecret.test(text) || assignedSecretZh.test(text) || privateCapture.test(text)
 export const privateOrAuthority = (text) => containsCredential(text) || grantedAuthority.test(text)
 
 export function explicitCommand(session, { commandId, rawInput }) {
@@ -173,7 +177,7 @@ function approvalClauses(facts) {
 
 // Use the original parser's offsets. Re-splitting a displayed line could
 // detach a qualifier or turn an example into an independent instruction.
-export function fileClause(session, card, id) {
+function fileClause(session, card, id) {
   const fact = card.facts.find(row => row.id === id)
   if (!fact || !fileRules({ facts:[fact] }).length || fact.source.session !== session.id) return null
   const event = session.eventAt(fact.seq)
@@ -494,6 +498,9 @@ export function lookupSession(session, card, verb, input, pins = []) {
     item.id === `p${pin.seq}` && item.seq === pin.seq && item.text === pin.text) + 1
   const cardItems = [...(card.withdrawn ?? []), ...card.items, ...card.requirements, ...(card.facts ?? [])]
   if (card.candidateGoal !== null) cardItems.push({ ...card.candidateGoal, status: 'candidate' })
+  // Progress rows are read by ID through their own branch, so only text search
+  // needs them here. position() returns 0 for them unless an owner pin matches.
+  const searchItems = [...cardItems, ...(card.progress ?? [])]
   if (verb === 'read') {
     const entry = cardItems.find((item) => item.id === input)
     const progress = card.progress?.filter(item => item.id === input && item.source.session === session.id) ?? []
@@ -504,9 +511,7 @@ export function lookupSession(session, card, verb, input, pins = []) {
       return success(ownerProgressText({ progress })[0])
     }
     if (entry) {
-      const line = lookupLine(entry, excerpt(entry.text, 4000))
-      const n = position(entry)
-      return success(n ? line + `\n当前取消序号 ${n}。确认要取消这一条时用 /handoff unpin ${n}。列表有变请重查。` : line)
+      return success(lookupLine(entry, excerpt(entry.text, 4000)))
     }
     const match = /^m(\d+)$/u.exec(input)
     if (match !== null) {
@@ -523,7 +528,7 @@ export function lookupSession(session, card, verb, input, pins = []) {
   if (input.length === 0 || input.length > 200) return failure('查找文本需 1–200 字。')
   const query = input.toLowerCase()
   const results = []
-  for (const item of cardItems) {
+  for (const item of searchItems) {
     const preview = matchPreview(item.text, query, false)
     if (preview !== null) results.push({ ...item, text: preview, position: position(item) })
     if (results.length === 12) break

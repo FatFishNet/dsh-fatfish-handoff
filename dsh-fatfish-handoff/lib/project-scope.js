@@ -32,7 +32,7 @@ function boundedText(path) {
   }
 }
 
-export function projectScope(session, { localDirectory = false, withBranch = false, withHead = false } = {}) {
+export function projectScope(session, { localDirectory = false, withHead = false } = {}) {
   if (!localAbsolute(session.header?.cwd)) return null
   try {
     const cwd = realpathSync(session.header.cwd)
@@ -83,7 +83,7 @@ export function projectScope(session, { localDirectory = false, withBranch = fal
         root, branch, String(identity.dev), String(identity.ino), String(identity.birthtimeNs),
       ])).digest('hex')
       if (withHead) return before === stamp() ? {scope,branch,head:before} : null
-      return withBranch ? {scope,branch} : scope
+      return scope
     }
   } catch {
     return null
